@@ -79,13 +79,16 @@ p{margin:5px 0;opacity:.9;font-size:16px;line-height:1.5;max-width:330px}
   <button class="btn" id="again">العب تاني</button>
 </div>
 <script type="module">
-/* three.js is stored in this repo as plain-text parts and reassembled here,
-   so the game has no third-party dependency at load time. */
+/* three.js ships inside this repo (base64 parts) so the game has no
+   third-party dependency at load time. Falls back to a CDN only if that fails. */
 let THREE;
 try {
   const parts = await Promise.all(['./three.p1.txt', './three.p2.txt', './three.p3.txt', './three.p4.txt']
     .map(p => fetch(p).then(r => { if (!r.ok) throw new Error(p); return r.text(); })));
-  THREE = await import(URL.createObjectURL(new Blob(parts, { type: 'text/javascript' })));
+  const bin = atob(parts.join('').replace(/\s+/g, ''));
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  THREE = await import(URL.createObjectURL(new Blob([bytes], { type: 'text/javascript' })));
 } catch (err) {
   THREE = await import('https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.min.js');
 }
