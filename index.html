@@ -142,9 +142,9 @@ function makePitchTexture() {
   const c = cv2d(TW, TH), g = c.getContext('2d');
   g.fillStyle = '#134a26'; g.fillRect(0, 0, TW, TH);
   // mowing stripes across the pitch (bands along z)
-  const bands = 14;
+  const bands = 9;
   for (let i = 0; i < bands; i++) {
-    g.fillStyle = i % 2 ? '#1a6433' : '#0e3a1d';
+    g.fillStyle = i % 2 ? '#186031' : '#13512a';
     g.fillRect(0, i * TH / bands, TW, TH / bands + 1);
   }
   // subtle wear around the spot and goal mouth
@@ -339,12 +339,15 @@ const postGeo = new THREE.CylinderGeometry(POST_R, POST_R, GOAL_H, 14);
 const bar = new THREE.Mesh(new THREE.CylinderGeometry(POST_R, POST_R, GOAL_W + POST_R * 2, 14), frameMat);
 bar.rotation.z = Math.PI / 2; bar.position.set(0, GOAL_H, 0); bar.castShadow = true; goalGroup.add(bar);
 const backBar = new THREE.Mesh(new THREE.CylinderGeometry(POST_R * 0.7, POST_R * 0.7, GOAL_W, 8), frameMat);
-backBar.rotation.z = Math.PI / 2; backBar.position.set(0, GOAL_H * 0.62, -1.9); goalGroup.add(backBar);
+backBar.rotation.z = Math.PI / 2; backBar.position.set(0, GOAL_H * 0.62, -1.9); backBar.visible = false; goalGroup.add(backBar);
 
 /* ---------- rope net (verlet cloth) ---------- */
-const NET_COLS = 30, NET_ROWS = 14;
+const NET_COLS = 48, NET_ROWS = 22;
 const netNodes = [], netLinks = [], netDraw = [];
-let netLines = null;
+let netLines = null, netFrame = 0, netGeo = null, netPos = null, netMesh = null;
+const netDummy = new THREE.Object3D();
+const netDir = new THREE.Vector3();
+const NET_UP = new THREE.Vector3(0, 1, 0);
 (function buildNet() {
   const topY = GOAL_H, botY = 0.05, backZ = -1.95;
   const grid = [];
@@ -358,7 +361,7 @@ let netLines = null;
       const z = lerp(0, backZ, v);
       const pin = (r === 0) || (r === NET_ROWS) || ((c === 0 || c === NET_COLS) && r % 4 === 0);
       grid[r][c] = netNodes.length;
-      netNodes.push({ x: x, y: y, z: z, px: x, py: y, pz: z, pin: pin });
+      netNodes.push({ x: x, y: y, z: z, px: x, py: y, pz: z, rz: z, pin: pin });
     }
   }
   const link = (i, j, slack, draw) => {
@@ -377,12 +380,45 @@ let netLines = null;
       }
     }
   }
-  const pos = new Float32Array(netDraw.length * 6);
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  netLines = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: 0xdfeae6, transparent: true, opacity: 0.8 }));
-  netLines.frustumCulled = false;
-  goalGroup.add(netLines);
+  // opaque white RGB with the gaps punched out, so mipmaps stay white instead of going grey
+  // greyscale mask: white cords on black gaps, used as alphaMap (no premultiplied-alpha surprises)
+  const nt = cv2d(128, 128), ng = nt.getContext('2d');
+  ng.fillStyle = '#ffffff'; ng.fillRect(0, 0, 128, 128);
+  ng.fillStyle = '#000000';
+  ng.fillRect(7, 7, 121, 121);
+  const netTex = new THREE.CanvasTexture(nt);
+  netTex.wrapS = netTex.wrapT = THREE.RepeatWrapping;
+  netTex.colorSpace = THREE.SRGBColorSpace;
+  netTex.generateMipmaps = true;
+  netTex.minFilter = THREE.LinearMipmapLinearFilter;
+  netTex.magFilter = THREE.LinearFilter;
+  netTex.anisotropy = 8;
+  const nv = (NET_COLS + 1) * (NET_ROWS + 1);
+  const npos = new Float32Array(nv * 3), nuv = new Float32Array(nv * 2), nidx = [];
+  for (let r = 0; r <= NET_ROWS; r++) {
+    for (let c = 0; c <= NET_COLS; c++) {
+      const i = r * (NET_COLS + 1) + c;
+      nuv[i * 2] = c * 2; nuv[i * 2 + 1] = r * 2;
+    }
+  }
+  for (let r = 0; r < NET_ROWS; r++) {
+    for (let c = 0; c < NET_COLS; c++) {
+      const a = r * (NET_COLS + 1) + c, b = a + 1, d = a + NET_COLS + 1, e = d + 1;
+      nidx.push(a, b, e, a, e, d);
+    }
+  }
+  netGeo = new THREE.BufferGeometry();
+  netPos = new THREE.BufferAttribute(npos, 3);
+  netPos.setUsage(THREE.DynamicDrawUsage);
+  netGeo.setAttribute('position', netPos);
+  netGeo.setAttribute('uv', new THREE.BufferAttribute(nuv, 2));
+  netGeo.setIndex(nidx);
+  netMesh = new THREE.Mesh(netGeo, new THREE.MeshBasicMaterial({
+    color: 0xdce6e1, alphaMap: netTex, transparent: true, depthWrite: true,
+    alphaTest: 0.02, side: THREE.DoubleSide
+  }));
+  netMesh.frustumCulled = false;
+  goalGroup.add(netMesh);
 })();
 
 function updateNet(dt) {
@@ -399,7 +435,7 @@ function updateNet(dt) {
   }
   const bp = ball.position, br = BALL_R + 0.045;
   const bv = ball.userData.vel;
-  for (let it = 0; it < 6; it++) {
+  for (let it = 0; it < 5; it++) {
     for (let k = 0; k < netLinks.length; k++) {
       const l = netLinks[k], a = netNodes[l[0]], b = netNodes[l[1]];
       let dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
@@ -423,14 +459,15 @@ function updateNet(dt) {
       }
     }
   }
-  const arr = netLines.geometry.attributes.position.array;
-  for (let i = 0; i < netDraw.length; i++) {
-    const a = netNodes[netDraw[i][0]], b = netNodes[netDraw[i][1]];
-    const o = i * 6;
-    arr[o] = a.x; arr[o + 1] = a.y; arr[o + 2] = a.z;
-    arr[o + 3] = b.x; arr[o + 4] = b.y; arr[o + 5] = b.z;
+  netFrame++;
+  if (netPos) {
+    const arr = netPos.array;
+    for (let i = 0; i < N; i++) {
+      const n = netNodes[i];
+      arr[i * 3] = n.x; arr[i * 3 + 1] = n.y; arr[i * 3 + 2] = n.z;
+    }
+    netPos.needsUpdate = true;
   }
-  netLines.geometry.attributes.position.needsUpdate = true;
 }
 
 
@@ -557,43 +594,121 @@ function part(geo, mat, x, y, z, parent) {
   const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z);
   m.castShadow = true; m.receiveShadow = false; parent.add(m); return m;
 }
+const fabricTex = (function () {
+  const c = cv2d(128, 128), g = c.getContext('2d');
+  g.fillStyle = '#808080'; g.fillRect(0, 0, 128, 128);
+  for (let i = 0; i < 14000; i++) {
+    const v = 118 + (Math.random() * 40 | 0);
+    g.fillStyle = 'rgb(' + v + ',' + v + ',' + v + ')';
+    g.fillRect(Math.random() * 128 | 0, Math.random() * 128 | 0, 1, 1);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(4, 4);
+  return t;
+})();
+function kitMat(c, rough, bump) {
+  const m = new THREE.MeshStandardMaterial({ color: c, roughness: rough === undefined ? 0.86 : rough, metalness: 0.0 });
+  m.bumpMap = fabricTex; m.bumpScale = bump === undefined ? 0.0035 : bump;
+  return m;
+}
+function shirtTex(base, num, numCol) {
+  const c = cv2d(512, 256), g = c.getContext('2d');
+  g.fillStyle = base; g.fillRect(0, 0, 512, 256);
+  for (let i = 0; i < 26000; i++) {
+    const a = (Math.random() * 0.07).toFixed(3);
+    g.fillStyle = Math.random() < 0.5 ? 'rgba(0,0,0,' + a + ')' : 'rgba(255,255,255,' + a + ')';
+    g.fillRect(Math.random() * 512 | 0, Math.random() * 256 | 0, 2, 1);
+  }
+  g.fillStyle = numCol; g.beginPath(); g.arc(52, 152, 15, 0, 6.284); g.fill();
+  g.strokeStyle = 'rgba(255,255,255,0.55)'; g.lineWidth = 3; g.beginPath(); g.arc(52, 152, 15, 0, 6.284); g.stroke();
+  g.save(); g.translate(256, 168); g.scale(1.4, 1);
+  g.fillStyle = numCol; g.font = 'bold 104px Arial, Helvetica, sans-serif';
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText(String(num), 0, 0);
+  g.restore();
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+  return t;
+}
 function makePlayer(o) {
-  const shirtM = mkMat(o.shirt), shortsM = mkMat(o.shorts), skinM = mkMat(o.skin, 0.7), sockM = mkMat(o.socks), bootM = mkMat(0x101418, 0.5), gloveM = mkMat(o.gloves || 0xffffff, 0.6);
+  const css = h => '#' + h.toString(16).padStart(6, '0');
+  const shirtMapM = new THREE.MeshStandardMaterial({
+    map: shirtTex(css(o.shirt), o.num || 10, o.numCol || '#0b1a12'),
+    roughness: 0.88, metalness: 0.0, bumpMap: fabricTex, bumpScale: 0.0035
+  });
+  const shirtPlainM = kitMat(o.shirt);
+  const shortsM = kitMat(o.shorts, 0.9), sockM = kitMat(o.socks, 0.92);
+  const skinM = mkMat(o.skin, 0.58), bootM = mkMat(o.boot || 0x1a1f26, 0.38);
+  const gloveM = mkMat(o.gloves || 0xffffff, 0.55), hairM = mkMat(o.hair || 0x141010, 0.95);
+  const trimM = kitMat(o.trim || o.shorts, 0.9);
+
   const root = new THREE.Group();
-  const hips = new THREE.Group(); hips.position.y = 0.94; root.add(hips);
+  const hips = new THREE.Group(); hips.position.y = 1.0; root.add(hips);
+
+  const pelvis = part(new THREE.CylinderGeometry(0.153, 0.148, 0.2, 20), shortsM, 0, -0.04, 0, hips);
+  pelvis.scale.z = 0.78;
+  ['L', 'R'].forEach((s, i) => {
+    const sx = i ? 1 : -1;
+    const sl = part(new THREE.CylinderGeometry(0.108, 0.095, 0.22, 14), shortsM, sx * 0.083, -0.2, 0, hips);
+    sl.scale.z = 0.9;
+  });
+
   const torso = new THREE.Group(); hips.add(torso);
-  part(new THREE.CapsuleGeometry(0.148, 0.34, 3, 10), shirtM, 0, 0.24, 0, torso);
-  part(new THREE.BoxGeometry(0.34, 0.17, 0.23), shirtM, 0, 0.4, 0, torso);
-  const neck = part(new THREE.CylinderGeometry(0.055, 0.06, 0.09, 8), skinM, 0, 0.53, 0, torso);
-  const head = part(new THREE.SphereGeometry(0.115, 12, 10), skinM, 0, 0.63, 0, torso);
-  part(new THREE.SphereGeometry(0.123, 12, 8, 0, 6.3, 0, 1.3), mkMat(o.hair || 0x1a1310, 0.9), 0, 0.632, 0, torso);
-  part(new THREE.BoxGeometry(0.3, 0.1, 0.2), shortsM, 0, 0.02, 0, hips);
+  const prof = [[0.001, 0.0], [0.132, 0.012], [0.144, 0.09], [0.154, 0.18], [0.172, 0.27],
+                [0.190, 0.35], [0.192, 0.41], [0.163, 0.45], [0.098, 0.478], [0.052, 0.487], [0.001, 0.49]]
+    .map(q => new THREE.Vector2(q[0], q[1]));
+  const chest = part(new THREE.LatheGeometry(prof, 24), shirtMapM, 0, 0, 0, torso);
+  chest.scale.z = 0.74;
+  const collar = part(new THREE.TorusGeometry(0.058, 0.015, 6, 18), trimM, 0, 0.482, 0, torso);
+  collar.rotation.x = Math.PI / 2;
+  part(new THREE.CylinderGeometry(0.05, 0.057, 0.08, 12), skinM, 0, 0.497, 0, torso);
+  const head = part(new THREE.SphereGeometry(0.107, 20, 16), skinM, 0, 0.618, 0.004, torso);
+  head.scale.set(0.94, 1.08, 0.98);
+  const hair = part(new THREE.SphereGeometry(0.119, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.55), hairM, 0, 0.624, -0.008, torso);
+  hair.scale.set(0.93, 1.04, 0.98);
+  [-1, 1].forEach(sx => {
+    const e = part(new THREE.SphereGeometry(0.023, 8, 6), skinM, sx * 0.099, 0.612, 0.008, torso);
+    e.scale.set(0.55, 1, 0.85);
+  });
+
   const limbs = {};
   ['L', 'R'].forEach((s, i) => {
     const sx = i ? 1 : -1;
-    const sh = new THREE.Group(); sh.position.set(sx * 0.185, 0.41, 0); torso.add(sh);
-    part(new THREE.CapsuleGeometry(0.062, 0.24, 3, 8), shirtM, 0, -0.13, 0, sh);
-    const el = new THREE.Group(); el.position.y = -0.27; sh.add(el);
-    part(new THREE.CapsuleGeometry(0.052, 0.22, 3, 8), skinM, 0, -0.12, 0, el);
-    const hand = part(new THREE.SphereGeometry(o.gloves ? 0.085 : 0.06, 8, 7), gloveM, 0, -0.26, 0, el);
-    if (o.gloves) { hand.scale.set(1, 1.15, 0.75); }
-    const hp = new THREE.Group(); hp.position.set(sx * 0.105, 0, 0); hips.add(hp);
-    part(new THREE.CapsuleGeometry(0.088, 0.34, 3, 8), shortsM, 0, -0.2, 0, hp);
-    part(new THREE.CapsuleGeometry(0.072, 0.2, 3, 8), skinM, 0, -0.42, 0, hp);
+    const sh = new THREE.Group(); sh.position.set(sx * 0.183, 0.4, 0); torso.add(sh);
+    const delt = part(new THREE.SphereGeometry(0.079, 14, 10), shirtPlainM, 0, 0.004, 0, sh);
+    delt.scale.set(1, 0.95, 0.9);
+    part(new THREE.CylinderGeometry(0.073, 0.062, 0.13, 14), shirtPlainM, 0, -0.075, 0, sh);
+    part(new THREE.CapsuleGeometry(0.049, 0.17, 3, 10), skinM, 0, -0.19, 0, sh);
+    const el = new THREE.Group(); el.position.y = -0.285; sh.add(el);
+    part(new THREE.SphereGeometry(0.05, 10, 8), skinM, 0, 0, 0, el);
+    part(new THREE.CapsuleGeometry(0.044, 0.15, 3, 10), skinM, 0, -0.1, 0, el);
+    const hand = part(new THREE.SphereGeometry(o.gloves ? 0.083 : 0.055, 12, 10), o.gloves ? gloveM : skinM, 0, -0.238, 0.006, el);
+    if (o.gloves) {
+      hand.scale.set(1.0, 1.28, 0.72);
+      const th = part(new THREE.SphereGeometry(0.032, 8, 8), gloveM, sx * -0.058, -0.205, 0.02, el);
+      th.scale.set(0.85, 1.3, 0.8);
+    }
+    const hp = new THREE.Group(); hp.position.set(sx * 0.087, -0.02, 0); hips.add(hp);
+    part(new THREE.CapsuleGeometry(0.088, 0.28, 3, 14), skinM, 0, -0.21, 0, hp);
     const kn = new THREE.Group(); kn.position.y = -0.45; hp.add(kn);
-    part(new THREE.CapsuleGeometry(0.07, 0.28, 3, 8), sockM, 0, -0.19, 0, kn);
-    const foot = part(new THREE.BoxGeometry(0.11, 0.075, 0.26), bootM, 0, -0.42, 0.05, kn);
+    part(new THREE.SphereGeometry(0.086, 12, 10), skinM, 0, 0, 0, kn);
+    part(new THREE.CylinderGeometry(0.076, 0.074, 0.055, 14), trimM, 0, -0.03, 0, kn);
+    part(new THREE.CapsuleGeometry(0.071, 0.32, 3, 14), sockM, 0, -0.24, 0, kn);
+    const foot = new THREE.Group(); foot.position.y = -0.44; kn.add(foot);
+    part(new THREE.BoxGeometry(0.105, 0.09, 0.19), bootM, 0, -0.015, 0.045, foot);
+    part(new THREE.BoxGeometry(0.1, 0.062, 0.085), bootM, 0, -0.032, 0.155, foot);
+    part(new THREE.BoxGeometry(0.11, 0.017, 0.25), mkMat(0x11161b, 0.7), 0, -0.062, 0.055, foot);
     limbs[s] = { sh, el, hand, hp, kn, foot };
   });
   root.userData = { hips, torso, head, ...limbs, o };
   return root;
 }
 
-const keeperRig = makePlayer({ shirt: 0x2bff9e, shorts: 0x0d1f2a, socks: 0x2bff9e, skin: 0xb87a52, gloves: 0xf5ff3c, hair: 0x120d0a });
+const keeperRig = makePlayer({ shirt: 0x1cbb82, shorts: 0x101f2b, socks: 0x1cbb82, skin: 0xb87a52, gloves: 0xe8f04a, hair: 0x120d0a, num: 1, numCol: '#0b1620', trim: 0x101f2b });
 keeperRig.position.set(0, 0, 0.35);
 scene.add(keeperRig);
 
-const shooterRig = makePlayer({ shirt: 0xe8233b, shorts: 0xf2f6f4, socks: 0xe8233b, skin: 0xc98d63, hair: 0x1a1310 });
+const shooterRig = makePlayer({ shirt: 0xd41f3a, shorts: 0xf4f6f5, socks: 0xd41f3a, skin: 0xc98d63, hair: 0x1a1310, num: 9, numCol: '#ffffff', trim: 0xf4f6f5 });
 shooterRig.position.set(-0.55, 0, SPOT_Z + 0.75);
 shooterRig.rotation.y = Math.PI;
 scene.add(shooterRig);
@@ -628,63 +743,79 @@ scene.add(aim);
 /* ---------- poses ---------- */
 function poseIdle(rig, t) {
   const u = rig.userData;
-  u.hips.position.y = 0.94 + Math.sin(t * 2.1) * 0.012;
+  u.hips.position.y = 1.0 + Math.sin(t * 2.1) * 0.012;
   u.hips.rotation.z = Math.sin(t * 1.3) * 0.02;
   u.torso.rotation.x = 0.06;
   u.torso.rotation.y = Math.sin(t * 0.9) * 0.05;
-  u.L.sh.rotation.z = 0.16; u.R.sh.rotation.z = -0.16;
-  u.L.sh.rotation.x = 0.05; u.R.sh.rotation.x = 0.05;
-  u.L.el.rotation.x = -0.35; u.R.el.rotation.x = -0.35;
+  u.L.sh.rotation.z = -0.13; u.R.sh.rotation.z = 0.13;
+  u.L.sh.rotation.x = 0.06; u.R.sh.rotation.x = 0.06;
+  u.L.el.rotation.x = -0.32; u.R.el.rotation.x = -0.32;
   u.L.hp.rotation.x = 0.02; u.R.hp.rotation.x = -0.02;
   u.L.kn.rotation.x = 0.04; u.R.kn.rotation.x = 0.04;
-  rig.position.x += 0;
 }
 function poseKeeperReady(rig, t) {
   const u = rig.userData;
-  u.hips.position.y = 0.86 + Math.sin(t * 2.6) * 0.02;
-  u.torso.rotation.x = 0.22;
-  u.L.sh.rotation.z = 1.15; u.R.sh.rotation.z = -1.15;
-  u.L.sh.rotation.x = -0.35; u.R.sh.rotation.x = -0.35;
-  u.L.el.rotation.x = -0.7; u.R.el.rotation.x = -0.7;
-  u.L.hp.rotation.x = -0.22; u.R.hp.rotation.x = -0.22;
-  u.L.kn.rotation.x = 0.55; u.R.kn.rotation.x = 0.55;
-  u.L.foot.rotation.x = -0.3; u.R.foot.rotation.x = -0.3;
-  const sw = Math.sin(t * 1.7) * 0.16;
-  u.L.hp.rotation.z = sw; u.R.hp.rotation.z = sw;
+  const b = Math.sin(t * 2.6);
+  u.hips.position.y = 0.905 + b * 0.012;
+  u.torso.rotation.x = 0.2;
+  u.torso.rotation.y = 0;
+  u.L.sh.rotation.z = -0.74; u.R.sh.rotation.z = 0.74;
+  u.L.sh.rotation.x = -0.52; u.R.sh.rotation.x = -0.52;
+  u.L.el.rotation.x = -1.15; u.R.el.rotation.x = -1.15;
+  u.L.hp.rotation.x = -0.14; u.R.hp.rotation.x = -0.14;
+  u.L.kn.rotation.x = 0.44; u.R.kn.rotation.x = 0.44;
+  u.L.foot.rotation.x = -0.26; u.R.foot.rotation.x = -0.26;
+  const sw = Math.sin(t * 1.5) * 0.05;
+  u.L.hp.rotation.z = 0.13 + sw; u.R.hp.rotation.z = -0.13 + sw;
 }
 function poseKeeperDive(rig, p, dir, high) {
   const u = rig.userData;
-  const e = ease(clamp(p, 0, 1));
-  rig.position.x = dir * 1.85 * e;
-  rig.position.y = Math.sin(clamp(p, 0, 1) * Math.PI * 0.85) * (0.28 + high * 0.42);
-  rig.rotation.z = -dir * (1.25 * e);
-  rig.rotation.x = -0.12 * e;
-  u.torso.rotation.x = 0.1;
-  u.hips.position.y = 0.9;
-  u.L.sh.rotation.z = lerp(1.15, 2.55, e); u.R.sh.rotation.z = lerp(-1.15, -2.55, e);
-  u.L.sh.rotation.x = lerp(-0.35, -0.1, e); u.R.sh.rotation.x = lerp(-0.35, -0.1, e);
-  u.L.el.rotation.x = lerp(-0.7, -0.05, e); u.R.el.rotation.x = lerp(-0.7, -0.05, e);
-  u.L.hp.rotation.x = lerp(-0.22, 0.45, e); u.R.hp.rotation.x = lerp(-0.22, 0.15, e);
-  u.L.kn.rotation.x = lerp(0.55, 0.15, e); u.R.kn.rotation.x = lerp(0.55, 0.5, e);
+  const c = clamp(p, 0, 1);
+  const e = ease(c);
+  const sgn = dir >= 0 ? 1 : -1;
+  const lead = dir >= 0 ? 'R' : 'L', trail = dir >= 0 ? 'L' : 'R';
+  const air = Math.sin(Math.min(1, c * 1.05) * Math.PI * 0.95);
+  rig.position.x = dir * 1.92 * e;
+  rig.position.y = air * (0.1 + high * 0.5) * (1 - Math.max(0, (c - 0.72) / 0.28));
+  rig.rotation.z = dir * 1.46 * Math.pow(e, 0.72);
+  rig.rotation.y = dir * 0.26 * e;
+  rig.rotation.x = -0.04 * e;
+  u.hips.position.y = 1.0;
+  u.torso.rotation.x = lerp(0.2, -0.2, e);
+  u.torso.rotation.y = -dir * 0.2 * e;
+  const L = u[lead], T = u[trail];
+  L.sh.rotation.z = sgn * lerp(0.74, 2.0, e);
+  L.sh.rotation.x = lerp(-0.52, 0.05, e);
+  L.el.rotation.x = lerp(-1.15, -0.12, e);
+  T.sh.rotation.z = -sgn * lerp(0.74, 0.55, e);
+  T.sh.rotation.x = lerp(-0.52, -0.6, e);
+  T.el.rotation.x = lerp(-1.15, -1.7, e);
+  const Lg = u[lead], Tg = u[trail];
+  Lg.hp.rotation.x = lerp(-0.14, 0.34, e); Lg.hp.rotation.z = 0;
+  Lg.kn.rotation.x = lerp(0.44, 0.14, e);
+  Lg.foot.rotation.x = lerp(-0.26, 0.2, e);
+  Tg.hp.rotation.x = lerp(-0.14, 0.66, e); Tg.hp.rotation.z = 0;
+  Tg.kn.rotation.x = lerp(0.44, 1.05, e);
+  Tg.foot.rotation.x = lerp(-0.26, -0.1, e);
 }
 function poseRun(rig, ph, speed) {
   const u = rig.userData;
   const s = Math.sin(ph), c = Math.cos(ph);
-  u.hips.position.y = 0.94 + Math.abs(c) * 0.035;
+  u.hips.position.y = 0.99 + Math.abs(c) * 0.035;
   u.torso.rotation.x = 0.2;
   u.L.hp.rotation.x = s * 0.95; u.R.hp.rotation.x = -s * 0.95;
   u.L.kn.rotation.x = Math.max(0, -s) * 1.1 + 0.15;
   u.R.kn.rotation.x = Math.max(0, s) * 1.1 + 0.15;
   u.L.sh.rotation.x = -s * 0.85; u.R.sh.rotation.x = s * 0.85;
-  u.L.sh.rotation.z = 0.18; u.R.sh.rotation.z = -0.18;
+  u.L.sh.rotation.z = -0.18; u.R.sh.rotation.z = 0.18;
   u.L.el.rotation.x = -0.9; u.R.el.rotation.x = -0.9;
 }
 function poseKick(rig, p, plantSide) {
   const u = rig.userData;
   const kick = plantSide === 'R' ? 'L' : 'R';
   u.torso.rotation.x = lerp(0.1, 0.32, Math.min(1, p * 1.6));
-  u.hips.position.y = 0.94 - 0.03 * Math.min(1, p * 2);
-  u.L.sh.rotation.z = 0.55; u.R.sh.rotation.z = -0.55;
+  u.hips.position.y = 0.99 - 0.03 * Math.min(1, p * 2);
+  u.L.sh.rotation.z = -0.55; u.R.sh.rotation.z = 0.55;
   u.L.sh.rotation.x = lerp(0, 0.5, p); u.R.sh.rotation.x = lerp(0, -0.5, p);
   u.L.el.rotation.x = -0.5; u.R.el.rotation.x = -0.5;
   // plant leg
@@ -825,6 +956,8 @@ function resetShot() {
   ball.userData.spin = 0;
   ball.userData.live = false;
   ball.userData.done = false;
+  ball.userData.inNet = false; ball.userData.scored = false; ball.userData.saved = false;
+  ball.userData.checked = false; ball.userData.rippled = false; ball.userData.hang = 0;
   shooterRig.position.set(-1.55, 0, SPOT_Z + 1.55);
   shooterRig.rotation.set(0, Math.PI - 0.22, 0);
   shooterRig.userData.hips.position.y = 0.94;
@@ -918,27 +1051,32 @@ function updateBall(dt) {
     const v = u.vel;
     v.x += u.spin * K_MAGNUS * v.z * h;
     v.z += -u.spin * K_MAGNUS * v.x * h;
-    v.y -= GRAV * h;
-    if (u.inNet) { v.multiplyScalar(1 - 1.4 * h); v.y += GRAV * h * 0.2; }
+    const hanging = u.inNet && u.hang > 0;
+    if (hanging) u.hang -= h;
+    const gk = u.inNet ? (hanging ? 0.05 : 0.3) : 1;
+    v.y -= GRAV * gk * h;
+    if (u.inNet) {
+      const drag = hanging ? 7.5 : 2.2;
+      v.x *= 1 - drag * h; v.z *= 1 - drag * h; v.y *= 1 - (hanging ? 6 : 1.2) * h;
+    }
     ball.position.addScaledVector(v, h);
     if (u.inNet) {
       const zs = -1.95 * (GOAL_H - ball.position.y) / (GOAL_H - 0.05);
-      const lim = zs + BALL_R * 0.45;
+      const lim = zs - 0.13;
       if (ball.position.z < lim) {
         ball.position.z = lim;
-        if (u.vel.z < 0) {
-          u.vel.z *= -0.04;
-          u.vel.x *= 0.25;
-          u.vel.y *= 0.22;
-          u.spin *= 0.2;
-        }
+        if (u.vel.z < 0) { u.vel.z *= -0.02; u.vel.x *= 0.3; u.vel.y *= 0.35; u.spin *= 0.2; }
+      }
+      if (ball.position.y < BALL_R + 0.015) {
+        ball.position.y = BALL_R + 0.015;
+        if (u.vel.y < 0) u.vel.y *= -0.12;
       }
     }
     // spin visual
     ball.rotation.x -= (v.z * h) / BALL_R * 0.6;
     ball.rotation.z += (v.x * h) / BALL_R * 0.6;
     // keeper hands / body
-    if (G.keeper.active && !u.saved && !u.scored) {
+    if (G.keeper.active && !u.saved && !u.scored && !window.__noSave) {
       const kt = keeperRig.userData;
       const pts = [kt.L.hand, kt.R.hand, kt.head, kt.torso];
       for (let i = 0; i < pts.length; i++) {
@@ -978,7 +1116,7 @@ function updateBall(dt) {
       u.rippled = true;
       Snd.net();
       shake(0.09);
-      if (G.phase === 'result' && G.result === 'goal') impactCam(ball.position.x);
+      ball.userData.hang = 1.0;
     }
     if (ball.position.z < -2.4) { u.vel.multiplyScalar(0.2); u.vel.z = Math.abs(u.vel.z) * 0.2; }
   }
@@ -1035,7 +1173,7 @@ function presets() {
     menu:  { p: [Math.sin(G.t * 0.25) * 2.2, camY + 0.8, back + 2.0], l: [0, 1.3, 1.2] },
     ready: { p: [0.0, camY, back], l: [0, 1.12, 1.1] },
     runup: { p: [-3.6, 2.15, 16.4], l: [0.0, 1.0, 2.6] },
-    strike:{ p: [1.9, 1.3, 13.9], l: [0.0, 1.08, 0.6] },
+    strike:{ p: [3.05, 1.02, 9.55], l: [-0.45, 0.92, 11.55] },
     goal:  { p: [0.9, 1.25, 10.4], l: [0.1, 1.0, -0.2] }
   };
 }
@@ -1047,11 +1185,14 @@ function camSet(name, instant) {
   if (instant) { camP.copy(camTP); camL.copy(camTL); }
 }
 function shake(a) { shakeAmt = Math.max(shakeAmt, a); }
-function impactCam(x) {
+function impactCam(x, y) {
   camMode = 'impact';
-  const side = x >= 0 ? 1 : -1;
-  camTP.set(side * 3.4, 1.75, 1.5);
-  camTL.set(x * 0.8, 1.22, -1.75);
+  const bx = clamp(x || 0, -HALF_W + 0.3, HALF_W - 0.3);
+  const by = clamp(y || 1.1, 0.25, GOAL_H - 0.08);
+  const side = bx >= 0 ? 1 : -1;
+  camTP.set(bx + side * 0.4, by + 0.3, -2.5);
+  camTL.set(bx - side * 0.03, by - 0.05, 0.4);
+  camP.copy(camTP); camL.copy(camTL);
 }
 function updateCam(dt) {
   if (camMode === 'ready' || camMode === 'menu') {
@@ -1081,7 +1222,7 @@ function finishShot(kind) {
     G.score += pts;
     Snd.roar(); speak('هدف'); toast('هدف!'); buzz([25, 35, 70]);
     shake(0.16);
-    /* impact camera cuts in when the ball reaches the net */
+    impactCam(ball.position.x, ball.position.y);
   } else if (kind === 'saved') {
     G.streak = 0; G.lives--;
     Snd.save(); Snd.groan(); toast('تصدي!', true); speak('تصدى لها'); buzz(70);
@@ -1203,7 +1344,7 @@ function step(dt) {
     updateNet(dt);
     if (G.phase === 'result') {
       G.resultT += dt;
-      if (G.resultT > 1.85) nextShot();
+      if (G.resultT > 3.1) nextShot();
     }
   } else {
     poseIdle(shooterRig, G.t);
@@ -1235,6 +1376,8 @@ function loop(now) {
 try {
   const q = new URLSearchParams(location.search);
   window.__g = { fireShot, camSet, G, ball, camera, scene, renderer, keeperRig, shooterRig, step, updateCam, Vector3: THREE.Vector3, trail };
+  window.__g.setCam = (pp, ll) => { camMode = 'impact'; camTP.set(pp[0], pp[1], pp[2]); camTL.set(ll[0], ll[1], ll[2]); camP.copy(camTP); camL.copy(camTL); };
+  window.__g.fov = v => { camera.fov = v; camera.updateProjectionMatrix(); };
   window.__dbg = q.has('dbg');
   window.__freeze = q.has('freeze');
   if (q.has('auto')) setTimeout(() => { try { $('go').click(); } catch (e) {} }, 150);
