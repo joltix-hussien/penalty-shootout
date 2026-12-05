@@ -79,7 +79,16 @@ p{margin:5px 0;opacity:.9;font-size:16px;line-height:1.5;max-width:330px}
   <button class="btn" id="again">العب تاني</button>
 </div>
 <script type="module">
-import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.min.js';
+/* three.js is stored in this repo as plain-text parts and reassembled here,
+   so the game has no third-party dependency at load time. */
+let THREE;
+try {
+  const parts = await Promise.all(['./three.p1.txt', './three.p2.txt', './three.p3.txt', './three.p4.txt']
+    .map(p => fetch(p).then(r => { if (!r.ok) throw new Error(p); return r.text(); })));
+  THREE = await import(URL.createObjectURL(new Blob(parts, { type: 'text/javascript' })));
+} catch (err) {
+  THREE = await import('https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.min.js');
+}
 
 /* ---------- constants (real metres) ---------- */
 const GOAL_W = 7.32, GOAL_H = 2.44, POST_R = 0.062, SPOT_Z = 11, BALL_R = 0.11, GRAV = 9.81;
